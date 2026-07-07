@@ -198,7 +198,10 @@ export function App() {
           include_adult: "false",
         });
         if (cancelled) return;
-        const results = (payload.results || []).filter((result) => result.name || result.original_name).slice(0, 18);
+        if (!Array.isArray(payload.results)) {
+          throw new Error("Réponse TMDB inattendue. Vérifie que TMDB_TOKEN est bien dans ton fichier .env local puis redémarre npm run dev.");
+        }
+        const results = payload.results.filter((result) => result.name || result.original_name).slice(0, 18);
         setDiscoverResults(results);
         setDiscoverState(results.length ? "ready" : "empty");
       } catch (error) {
@@ -337,6 +340,7 @@ export function App() {
             discoverQuery={discoverQuery}
             discoverResults={discoverResults}
             discoverState={discoverState}
+            featuredShow={continueShows[0] || shows.find((show) => show.favorite) || shows[0]}
             onAddTmdb={addTmdbResult}
             onOpen={openShow}
             onValidateNext={validateNextEpisode}
@@ -380,6 +384,7 @@ function HomeView(props: {
   discoverQuery: string;
   discoverResults: TmdbSearchResult[];
   discoverState: DiscoverState;
+  featuredShow?: Show;
   onAddTmdb: (result: TmdbSearchResult) => void;
   onOpen: (showId: string) => void;
   onValidateNext: (show: Show) => void;
@@ -418,11 +423,14 @@ function HomeView(props: {
 
   return (
     <section className="view-stack">
-      <div className="metric-grid">
-        <Metric icon={<PlayCircle size={20} />} label="À reprendre" value={props.continueShows.length.toLocaleString("fr-FR")} />
-        <Metric icon={<CalendarDays size={20} />} label="À venir" value={props.upcomingEpisodes.length.toLocaleString("fr-FR")} />
-        <Metric icon={<Clock3 size={20} />} label="Dormantes" value={props.dormantShows.length.toLocaleString("fr-FR")} />
-      </div>
+      <OverviewHero
+        dormantCount={props.dormantShows.length}
+        featuredShow={props.featuredShow}
+        onOpen={props.onOpen}
+        onValidateNext={props.onValidateNext}
+        resumeCount={props.continueShows.length}
+        upcomingCount={props.upcomingEpisodes.length}
+      />
 
       <section className="panel">
         <SectionHeader kicker="Reprendre" title="Prochain épisode" note="Validation rapide" />
@@ -449,6 +457,47 @@ function HomeView(props: {
             ))}
           </div>
         </section>
+      </div>
+    </section>
+  );
+}
+
+function OverviewHero(props: {
+  dormantCount: number;
+  featuredShow?: Show;
+  onOpen: (showId: string) => void;
+  onValidateNext: (show: Show) => void;
+  resumeCount: number;
+  upcomingCount: number;
+}) {
+  const next = props.featuredShow ? nextEpisodeForShow(props.featuredShow, false) : null;
+  const background = props.featuredShow?.backdropUrl || props.featuredShow?.posterUrl;
+
+  return (
+    <section className="overview-hero" style={background ? { backgroundImage: `linear-gradient(90deg, rgba(17, 25, 31, 0.92), rgba(17, 25, 31, 0.54)), url(${background})` } : undefined}>
+      <div className="overview-copy">
+        <p>Vue d'ensemble</p>
+        <h2>{props.featuredShow?.title || "Ta bibliothèque"}</h2>
+        <span>{next ? `${episodeCode(next.episode)} · ${next.episode.title}` : "Aucun épisode disponible à valider"}</span>
+        <div className="overview-pills">
+          <strong>{props.resumeCount.toLocaleString("fr-FR")} à reprendre</strong>
+          <strong>{props.upcomingCount.toLocaleString("fr-FR")} à venir</strong>
+          <strong>{props.dormantCount.toLocaleString("fr-FR")} dormantes</strong>
+        </div>
+      </div>
+      <div className="overview-actions">
+        <button
+          className="check-action hero-check"
+          disabled={!props.featuredShow || !next}
+          onClick={() => props.featuredShow && props.onValidateNext(props.featuredShow)}
+          title="Valider le prochain épisode"
+          aria-label="Valider le prochain épisode"
+        >
+          <Check size={22} />
+        </button>
+        <button className="dark-action" disabled={!props.featuredShow} onClick={() => props.featuredShow && props.onOpen(props.featuredShow.id)}>
+          Détails
+        </button>
       </div>
     </section>
   );
@@ -1050,14 +1099,18 @@ function extractProviders(detail: TmdbShowDetail): WatchProvider[] {
 }
 
 async function tmdbRequest<T>(path: string, params: Record<string, string | number | boolean>): Promise<T> {
-  const proxyBase = import.meta.env.VITE_TMDB_PROXY_URL || "/api/tmdb";
-  const url = new URL(proxyBase, window.location.origin);
+  const url = new URL("/api/tmdb", window.location.origin);
   url.searchParams.set("path", path);
   Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, String(value)));
   const response = await fetch(url.toString());
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = typeof payload?.error === "string" ? payload.error : "Le proxy TMDB n'a pas répondu.";
+  if (!response.ok || payload?.success === false) {
+    const message =
+      typeof payload?.error === "string"
+        ? payload.error
+        : typeof payload?.status_message === "string"
+          ? payload.status_message
+          : "Le proxy TMDB n'a pas répondu.";
     throw new Error(message);
   }
   return payload as T;

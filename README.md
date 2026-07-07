@@ -21,12 +21,19 @@ Variables utiles dans `.env` ou dans Vercel :
 ```bash
 VITE_SUPABASE_URL=
 VITE_SUPABASE_ANON_KEY=
-VITE_TMDB_PROXY_URL=/api/tmdb
 TMDB_TOKEN=
 TMDB_API_KEY=
 ```
 
-Le jeton TMDB reste côté serveur. En production Vercel, renseigner `TMDB_TOKEN` ou `TMDB_API_KEY` dans les variables d'environnement du projet.
+Le jeton TMDB reste côté serveur. En production Vercel, renseigner `TMDB_TOKEN` ou `TMDB_API_KEY` dans les variables d'environnement du projet. Le client appelle toujours `/api/tmdb`, donc aucune variable `VITE_` n'est nécessaire pour TMDB.
+
+En local, le fichier doit s'appeler `.env` à la racine du projet. Après ajout ou modification de `TMDB_TOKEN`, arrêter puis relancer `npm run dev`.
+
+Test rapide du proxy local :
+
+```text
+http://127.0.0.1:5173/api/tmdb?path=/search/tv&query=killing%20eve&language=fr-FR
+```
 
 ## Données
 
