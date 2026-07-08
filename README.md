@@ -1,6 +1,6 @@
 # Serieflow Stack
 
-Socle React pour transformer le prototype local en app synchronisée web + Android.
+App React privée pour suivre les séries, synchronisée via Supabase.
 
 ## Stack
 
@@ -9,14 +9,9 @@ Socle React pour transformer le prototype local en app synchronisée web + Andro
 - Capacitor Android
 - Proxy TMDB côté serveur avec `/api/tmdb`
 
-## Démarrage
+## Variables
 
-```bash
-npm install
-npm run dev
-```
-
-Variables utiles dans `.env` ou dans Vercel :
+En local, créer `.env` à la racine :
 
 ```bash
 VITE_SUPABASE_URL=
@@ -25,21 +20,61 @@ TMDB_TOKEN=
 TMDB_API_KEY=
 ```
 
-Le jeton TMDB reste côté serveur. En production Vercel, renseigner `TMDB_TOKEN` ou `TMDB_API_KEY` dans les variables d'environnement du projet. Le client appelle toujours `/api/tmdb`, donc aucune variable `VITE_` n'est nécessaire pour TMDB.
+`TMDB_TOKEN` reste côté serveur. Ne jamais créer de variable `VITE_TMDB_TOKEN`.
 
-En local, le fichier doit s'appeler `.env` à la racine du projet. Après ajout ou modification de `TMDB_TOKEN`, arrêter puis relancer `npm run dev`.
+## Démarrage
 
-Test rapide du proxy local :
-
-```text
-http://127.0.0.1:5173/api/tmdb?path=/search/tv&query=killing%20eve&language=fr-FR
+```bash
+npm install
+npm run dev
 ```
 
-## Données
+Après modification de `.env`, arrêter puis relancer `npm run dev`.
 
-Le snapshot local est chargé depuis `public/data/serieflow-data.js`. Les ajouts depuis la recherche TMDB et les cochages locaux sont conservés en `localStorage` en attendant la connexion Supabase.
+## Supabase
 
-Le schéma initial est dans `supabase/schema.sql`.
+1. Créer un projet Supabase.
+2. Aller dans `SQL Editor`.
+3. Pour une nouvelle base, exécuter `supabase/schema.sql`.
+4. Si l'ancien schéma existe déjà, exécuter seulement `supabase/account_v1.sql`.
+5. Aller dans `Authentication > URL Configuration`.
+6. Mettre le `Site URL` de production, par exemple `https://ton-site.vercel.app`.
+7. Ajouter ces Redirect URLs :
+
+```text
+http://localhost:5173/**
+https://ton-site.vercel.app/**
+```
+
+8. Aller dans `Project Settings > API` et copier :
+   - `Project URL` vers `VITE_SUPABASE_URL`
+   - `anon public key` vers `VITE_SUPABASE_ANON_KEY`
+
+Ne jamais utiliser la clé `service_role` dans l'app web.
+
+## Import privé
+
+Le fichier `serieflow-data.js` ne doit pas être dans `public/`.
+
+Après connexion dans l'app :
+
+1. Ouvrir `Profil`.
+2. Cliquer `Importer serieflow-data.js`.
+3. Choisir le fichier privé généré depuis l'ancien export.
+
+Chaque série est sauvegardée dans `public.user_library_shows` avec RLS : un utilisateur ne lit que ses propres lignes.
+
+## Vercel
+
+Variables à créer dans Vercel :
+
+```bash
+VITE_SUPABASE_URL=
+VITE_SUPABASE_ANON_KEY=
+TMDB_TOKEN=
+```
+
+Puis redeploy.
 
 ## Android
 
@@ -50,4 +85,4 @@ npm run cap:sync
 npm run cap:open:android
 ```
 
-`cap:add:android` demande Android Studio installé localement.
+`cap:add:android` demande Android Studio.

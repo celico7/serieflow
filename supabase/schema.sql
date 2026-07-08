@@ -66,12 +66,22 @@ create table public.episode_watches (
   primary key (user_id, episode_id)
 );
 
+create table public.user_library_shows (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  show_id text not null,
+  show_data jsonb not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, show_id)
+);
+
 alter table public.profiles enable row level security;
 alter table public.shows enable row level security;
 alter table public.seasons enable row level security;
 alter table public.episodes enable row level security;
 alter table public.user_shows enable row level security;
 alter table public.episode_watches enable row level security;
+alter table public.user_library_shows enable row level security;
 
 create policy "Profiles are self readable" on public.profiles
   for select using (auth.uid() = id);
@@ -92,4 +102,7 @@ create policy "User shows are private" on public.user_shows
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
 create policy "Episode watches are private" on public.episode_watches
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+create policy "User library shows are private" on public.user_library_shows
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);

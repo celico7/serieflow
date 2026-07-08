@@ -15,7 +15,8 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { Session } from "@supabase/supabase-js";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   availableEpisodeCount,
   displayStatus,
@@ -30,14 +31,14 @@ import {
   watchedProgressCount,
 } from "./domain/tracking";
 import type { Episode, ManualStatus, Season, Show, WatchProvider } from "./domain/types";
+import { supabase } from "./lib/supabase";
 
 type View = "home" | "library" | "calendar" | "history" | "lists" | "profile";
 type DetailTab = "overview" | "episodes";
 type StatusFilter = "all" | "favorites" | "dormant" | "À voir" | "En cours" | "À jour" | "Terminée" | "En pause" | "Abandonnée";
 type DiscoverState = "idle" | "loading" | "ready" | "empty" | "error";
-
-type EpisodeOverrides = Record<string, { watched: boolean; watchedAt?: string }>;
-type StatusOverrides = Record<string, ManualStatus>;
+type AuthMode = "login" | "signup";
+type SyncState = "idle" | "loading" | "saving" | "saved" | "error";
 
 interface TmdbSearchResult {
   id: number;
@@ -92,10 +93,11 @@ interface TmdbSeasonDetail {
   }>;
 }
 
-const BOOTSTRAP_SHOWS = (window.SERIEFLOW_BOOTSTRAP?.shows || []) as Show[];
-const EPISODE_PATCH_KEY = "serieflow.stack.episodes.v1";
-const STATUS_PATCH_KEY = "serieflow.stack.status.v1";
-const ADDED_SHOWS_KEY = "serieflow.stack.addedShows.v1";
+interface UserLibraryRow {
+  show_id: string;
+  show_data: Show;
+  updated_at?: string;
+}
 
 const navItems: Array<{ view: View; label: string; icon: ReactNode }> = [
   { view: "home", label: "Accueil", icon: <Compass size={18} /> },
@@ -126,11 +128,16 @@ const manualStatuses: Array<{ value: ManualStatus; label: string }> = [
 ];
 
 export function App() {
-  const [shows, setShows] = useState<Show[]>(() =>
-    applyOverrides(dedupeShows([...readJson<Show[]>(ADDED_SHOWS_KEY, []), ...BOOTSTRAP_SHOWS]), readJson(EPISODE_PATCH_KEY, {}), readJson(STATUS_PATCH_KEY, {})),
-  );
-  const [episodeOverrides, setEpisodeOverrides] = useState<EpisodeOverrides>(() => readJson(EPISODE_PATCH_KEY, {}));
-  const [statusOverrides, setStatusOverrides] = useState<StatusOverrides>(() => readJson(STATUS_PATCH_KEY, {}));
+  const [shows, setShows] = useState<Show[]>([]);
+  const [session, setSession] = useState<Session | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authMessage, setAuthMessage] = useState("");
+  const [syncState, setSyncState] = useState<SyncState>("idle");
+  const [syncMessage, setSyncMessage] = useState("");
+  const [importing, setImporting] = useState(false);
   const [activeView, setActiveView] = useState<View>("home");
   const [libraryQuery, setLibraryQuery] = useState("");
   const [discoverQuery, setDiscoverQuery] = useState("");
@@ -170,6 +177,67 @@ export function App() {
       })
       .sort((a, b) => a.title.localeCompare(b.title, "fr"));
   }, [libraryQuery, shows, statusFilter]);
+
+  useEffect(() => {
+    if (!supabase) {
+      setAuthReady(true);
+      return;
+    }
+
+    let mounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setSession(data.session);
+      setAuthReady(true);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      setAuthReady(true);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !session?.user.id) {
+      setShows([]);
+      return;
+    }
+
+    let cancelled = false;
+    setSyncState("loading");
+    setSyncMessage("Chargement de ta bibliothèque");
+    supabase
+      .from("user_library_shows")
+      .select("show_id, show_data, updated_at")
+      .eq("user_id", session.user.id)
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) {
+          setShows([]);
+          setSyncState("error");
+          setSyncMessage(error.message);
+          return;
+        }
+        const syncedShows = ((data || []) as UserLibraryRow[])
+          .map((row) => row.show_data)
+          .filter(isValidShow)
+          .sort((a, b) => a.title.localeCompare(b.title, "fr"));
+        setShows(syncedShows);
+        setSyncState("saved");
+        setSyncMessage(syncedShows.length ? "Bibliothèque synchronisée" : "Aucune donnée importée pour ce compte");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user.id]);
 
   useLayoutEffect(() => {
     if (pendingModalScrollTop.current == null) return;
@@ -218,40 +286,133 @@ export function App() {
     };
   }, [discoverQuery]);
 
+  async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase) return;
+    setAuthMessage("");
+    setSyncState("loading");
+    const credentials = { email: authEmail.trim(), password: authPassword };
+    const { data, error } =
+      authMode === "login"
+        ? await supabase.auth.signInWithPassword(credentials)
+        : await supabase.auth.signUp({
+            ...credentials,
+            options: {
+              emailRedirectTo: window.location.origin,
+            },
+          });
+
+    if (error) {
+      setSyncState("error");
+      setAuthMessage(error.message);
+      return;
+    }
+
+    if (authMode === "signup" && !data.session) {
+      setSyncState("idle");
+      setAuthMessage("Compte créé. Vérifie tes emails pour confirmer l'inscription, puis connecte-toi.");
+      return;
+    }
+
+    setSyncState("saved");
+    setAuthMessage("");
+  }
+
+  async function signOut() {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+    setShows([]);
+    setSelectedShowId(null);
+    setActiveView("home");
+  }
+
+  async function persistShow(show: Show) {
+    if (!supabase || !session?.user.id) return;
+    setSyncState("saving");
+    setSyncMessage("Synchronisation en cours");
+    const { error } = await supabase.from("user_library_shows").upsert(
+      {
+        user_id: session.user.id,
+        show_id: show.id,
+        show_data: show,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id,show_id" },
+    );
+
+    if (error) {
+      setSyncState("error");
+      setSyncMessage(error.message);
+      return;
+    }
+    setSyncState("saved");
+    setSyncMessage("Synchronisé");
+  }
+
+  async function persistShows(nextShows: Show[]) {
+    if (!supabase || !session?.user.id || !nextShows.length) return;
+    setSyncState("saving");
+    setSyncMessage("Import en cours");
+    const now = new Date().toISOString();
+    for (let index = 0; index < nextShows.length; index += 25) {
+      const chunk = nextShows.slice(index, index + 25).map((show) => ({
+        user_id: session.user.id,
+        show_id: show.id,
+        show_data: show,
+        updated_at: now,
+      }));
+      const { error } = await supabase.from("user_library_shows").upsert(chunk, { onConflict: "user_id,show_id" });
+      if (error) throw error;
+    }
+    setSyncState("saved");
+    setSyncMessage(`${nextShows.length.toLocaleString("fr-FR")} séries importées`);
+  }
+
+  async function importLibraryFile(file: File) {
+    setImporting(true);
+    setSyncState("saving");
+    setSyncMessage("Lecture du fichier");
+    try {
+      const parsedShows = parseSerieflowImport(await file.text());
+      const mergedShows = dedupeShows([...parsedShows, ...shows.filter((show) => !parsedShows.some((parsedShow) => parsedShow.id === show.id))]);
+      setShows(mergedShows);
+      await persistShows(parsedShows);
+      setActiveView("home");
+    } catch (error) {
+      setSyncState("error");
+      setSyncMessage(error instanceof Error ? error.message : "Import impossible.");
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  function updateAndPersistShow(showId: string, updater: (show: Show) => Show) {
+    const currentShow = shows.find((show) => show.id === showId);
+    if (!currentShow) return;
+    const updatedShow = updater(currentShow);
+    setShows((current) => current.map((show) => (show.id === showId ? updatedShow : show)));
+    void persistShow(updatedShow);
+  }
+
   function openShow(showId: string) {
     setSelectedShowId(showId);
     setDetailTab("overview");
   }
 
   function updateManualStatus(showId: string, manualStatus: ManualStatus) {
-    const nextStatusOverrides = { ...statusOverrides, [showId]: manualStatus };
-    if (!manualStatus) delete nextStatusOverrides[showId];
-    setStatusOverrides(nextStatusOverrides);
-    writeJson(STATUS_PATCH_KEY, nextStatusOverrides);
-    setShows((current) => current.map((show) => (show.id === showId ? { ...show, manualStatus } : show)));
+    updateAndPersistShow(showId, (show) => ({ ...show, manualStatus }));
   }
 
   function toggleEpisode(showId: string, episodeId: string, watched: boolean) {
     pendingModalScrollTop.current = document.querySelector<HTMLElement>(".show-modal")?.scrollTop || 0;
     const watchedAt = watched ? new Date().toISOString() : undefined;
-    const nextEpisodeOverrides = {
-      ...episodeOverrides,
-      [episodeId]: { watched, watchedAt },
-    };
-    setEpisodeOverrides(nextEpisodeOverrides);
-    writeJson(EPISODE_PATCH_KEY, nextEpisodeOverrides);
-    setShows((current) =>
-      current.map((show) => {
-        if (show.id !== showId) return show;
-        return {
-          ...show,
-          seasons: show.seasons.map((season) => ({
-            ...season,
-            episodes: season.episodes.map((episode) => (episode.id === episodeId ? { ...episode, watched, watchedAt } : episode)),
-          })),
-        };
-      }),
-    );
+    updateAndPersistShow(showId, (show) => ({
+      ...show,
+      seasons: show.seasons.map((season) => ({
+        ...season,
+        episodes: season.episodes.map((episode) => (episode.id === episodeId ? { ...episode, watched, watchedAt } : episode)),
+      })),
+    }));
   }
 
   function validateNextEpisode(show: Show) {
@@ -274,9 +435,9 @@ export function App() {
       const hydratedShow = await hydrateTmdbShow(result);
       setShows((current) => {
         const nextShows = [hydratedShow, ...current.filter((show) => show.id !== hydratedShow.id)];
-        saveAddedShow(hydratedShow);
         return nextShows;
       });
+      await persistShow(hydratedShow);
       setActiveView("library");
       openShow(hydratedShow.id);
     } catch (error) {
@@ -288,6 +449,30 @@ export function App() {
 
   const showSearch = activeView === "home" || activeView === "library";
   const searchValue = activeView === "library" ? libraryQuery : discoverQuery;
+
+  if (!authReady) {
+    return <LoadingScreen text="Préparation du compte" />;
+  }
+
+  if (!supabase) {
+    return <ConfigGate />;
+  }
+
+  if (!session) {
+    return (
+      <AuthGate
+        authEmail={authEmail}
+        authMessage={authMessage}
+        authMode={authMode}
+        authPassword={authPassword}
+        onEmailChange={setAuthEmail}
+        onModeChange={setAuthMode}
+        onPasswordChange={setAuthPassword}
+        onSubmit={handleAuthSubmit}
+        syncState={syncState}
+      />
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -359,7 +544,18 @@ export function App() {
 
         {activeView === "lists" ? <ListsView groups={listGroups} onOpen={openShow} /> : null}
 
-        {activeView === "profile" ? <ProfileView totals={totals} dormantCount={dormantShows.length} /> : null}
+        {activeView === "profile" ? (
+          <ProfileView
+            dormantCount={dormantShows.length}
+            importing={importing}
+            onImportFile={importLibraryFile}
+            onSignOut={signOut}
+            syncMessage={syncMessage}
+            syncState={syncState}
+            totals={totals}
+            userEmail={session.user.email || "Compte Serieflow"}
+          />
+        ) : null}
       </main>
 
       {selectedShow ? (
@@ -374,6 +570,87 @@ export function App() {
         />
       ) : null}
     </div>
+  );
+}
+
+function LoadingScreen(props: { text: string }) {
+  return (
+    <main className="auth-shell">
+      <section className="auth-card">
+        <Loader2 className="spin" size={24} />
+        <h1>Serieflow</h1>
+        <p>{props.text}</p>
+      </section>
+    </main>
+  );
+}
+
+function ConfigGate() {
+  return (
+    <main className="auth-shell">
+      <section className="auth-card">
+        <Tv2 size={28} />
+        <h1>Configuration requise</h1>
+        <p>Ajoute `VITE_SUPABASE_URL` et `VITE_SUPABASE_ANON_KEY` dans tes variables d'environnement, puis relance l'app.</p>
+      </section>
+    </main>
+  );
+}
+
+function AuthGate(props: {
+  authEmail: string;
+  authMessage: string;
+  authMode: AuthMode;
+  authPassword: string;
+  onEmailChange: (value: string) => void;
+  onModeChange: (mode: AuthMode) => void;
+  onPasswordChange: (value: string) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  syncState: SyncState;
+}) {
+  const busy = props.syncState === "loading";
+  return (
+    <main className="auth-shell">
+      <section className="auth-card is-wide">
+        <div className="auth-copy">
+          <span className="brand-mark">Sf</span>
+          <p>Bibliothèque privée</p>
+          <h1>Connecte-toi pour synchroniser tes séries</h1>
+          <span>Ton suivi n'est chargé qu'après connexion. PC, téléphone et web partageront le même compte.</span>
+        </div>
+
+        <form className="auth-form" onSubmit={props.onSubmit}>
+          <div className="tab-row auth-tabs">
+            <button className={props.authMode === "login" ? "tab is-active" : "tab"} type="button" onClick={() => props.onModeChange("login")}>
+              Connexion
+            </button>
+            <button className={props.authMode === "signup" ? "tab is-active" : "tab"} type="button" onClick={() => props.onModeChange("signup")}>
+              Créer un compte
+            </button>
+          </div>
+          <label className="auth-field">
+            <span>Email</span>
+            <input autoComplete="email" required type="email" value={props.authEmail} onChange={(event) => props.onEmailChange(event.target.value)} />
+          </label>
+          <label className="auth-field">
+            <span>Mot de passe</span>
+            <input
+              autoComplete={props.authMode === "login" ? "current-password" : "new-password"}
+              minLength={6}
+              required
+              type="password"
+              value={props.authPassword}
+              onChange={(event) => props.onPasswordChange(event.target.value)}
+            />
+          </label>
+          {props.authMessage ? <div className="auth-message">{props.authMessage}</div> : null}
+          <button className="primary-action auth-submit" disabled={busy} type="submit">
+            {busy ? <Loader2 className="spin" size={16} /> : <UserRound size={16} />}
+            <span>{props.authMode === "login" ? "Se connecter" : "Créer mon compte"}</span>
+          </button>
+        </form>
+      </section>
+    </main>
   );
 }
 
@@ -434,11 +711,15 @@ function HomeView(props: {
 
       <section className="panel">
         <SectionHeader kicker="Reprendre" title="Prochain épisode" note="Validation rapide" />
-        <div className="resume-list">
-          {props.continueShows.map((show) => (
-            <ResumeRow key={show.id} show={show} onOpen={props.onOpen} onValidateNext={props.onValidateNext} />
-          ))}
-        </div>
+        {props.continueShows.length ? (
+          <div className="resume-list">
+            {props.continueShows.map((show) => (
+              <ResumeRow key={show.id} show={show} onOpen={props.onOpen} onValidateNext={props.onValidateNext} />
+            ))}
+          </div>
+        ) : (
+          <StateLine icon={<Library size={18} />} text="Bibliothèque vide pour ce compte. Va dans Profil pour importer ton export privé." />
+        )}
       </section>
 
       <div className="two-columns">
@@ -597,7 +878,16 @@ function ListsView(props: { groups: ListGroup[]; onOpen: (showId: string) => voi
   );
 }
 
-function ProfileView(props: { totals: Totals; dormantCount: number }) {
+function ProfileView(props: {
+  totals: Totals;
+  dormantCount: number;
+  importing: boolean;
+  onImportFile: (file: File) => void;
+  onSignOut: () => void;
+  syncMessage: string;
+  syncState: SyncState;
+  userEmail: string;
+}) {
   return (
     <section className="view-stack">
       <div className="metric-grid">
@@ -607,20 +897,36 @@ function ProfileView(props: { totals: Totals; dormantCount: number }) {
       </div>
       <div className="profile-grid">
         <section className="panel">
-          <SectionHeader kicker="Compte" title="Synchronisation" note="Supabase prêt pour auth et historique privé" />
+          <SectionHeader kicker="Compte" title={props.userEmail} note="Session Supabase active" />
           <div className="status-list">
-            <StatusLine label="Snapshot local" value="Actif" />
-            <StatusLine label="Auth Supabase" value="À connecter" />
-            <StatusLine label="APK Android" value="Capacitor prêt" />
+            <StatusLine label="Données" value="Privées" />
+            <StatusLine label="Synchronisation" value={labelForSyncState(props.syncState)} />
+            <StatusLine label="Message" value={props.syncMessage || "Prêt"} />
           </div>
+          <button className="danger-action" type="button" onClick={props.onSignOut}>
+            Se déconnecter
+          </button>
         </section>
         <section className="panel">
-          <SectionHeader kicker="Import" title="Données" note="Le prochain import alimentera ces tables" />
+          <SectionHeader kicker="Import" title="Données privées" note="À faire une seule fois depuis ton export" />
           <div className="status-list">
             <StatusLine label="Séries dormantes" value={props.dormantCount.toLocaleString("fr-FR")} />
             <StatusLine label="Épisodes annoncés" value={props.totals.futureEpisodes.toLocaleString("fr-FR")} />
             <StatusLine label="Progression" value={`${props.totals.progress}%`} />
           </div>
+          <label className={props.importing ? "file-action is-busy" : "file-action"}>
+            {props.importing ? "Import en cours" : "Importer serieflow-data.js"}
+            <input
+              accept=".js,.json,application/json,text/javascript"
+              disabled={props.importing}
+              type="file"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                if (file) props.onImportFile(file);
+                event.currentTarget.value = "";
+              }}
+            />
+          </label>
         </section>
       </div>
     </section>
@@ -860,6 +1166,17 @@ function StatusLine(props: { label: string; value: string }) {
   );
 }
 
+function labelForSyncState(state: SyncState): string {
+  const labels: Record<SyncState, string> = {
+    idle: "Prêt",
+    loading: "Chargement",
+    saving: "Sauvegarde",
+    saved: "Synchronisée",
+    error: "Erreur",
+  };
+  return labels[state];
+}
+
 function ProgressBar(props: { value: number }) {
   return (
     <div className="progress-track" aria-label={`Progression ${props.value}%`}>
@@ -981,20 +1298,6 @@ function firstOpenSeason(show: Show): number {
   return show.seasons.find((season) => season.number > 0)?.number || 1;
 }
 
-function applyOverrides(shows: Show[], episodeOverrides: EpisodeOverrides, statusOverrides: StatusOverrides): Show[] {
-  return shows.map((show) => ({
-    ...show,
-    manualStatus: statusOverrides[show.id] ?? show.manualStatus,
-    seasons: show.seasons.map((season) => ({
-      ...season,
-      episodes: season.episodes.map((episode) => {
-        const patch = episodeOverrides[episode.id];
-        return patch ? { ...episode, watched: patch.watched, watchedAt: patch.watchedAt } : episode;
-      }),
-    })),
-  }));
-}
-
 function dedupeShows(shows: Show[]): Show[] {
   const seen = new Set<string>();
   return shows.filter((show) => {
@@ -1004,9 +1307,28 @@ function dedupeShows(shows: Show[]): Show[] {
   });
 }
 
-function saveAddedShow(show: Show) {
-  const stored = readJson<Show[]>(ADDED_SHOWS_KEY, []);
-  writeJson(ADDED_SHOWS_KEY, [show, ...stored.filter((storedShow) => storedShow.id !== show.id)]);
+function parseSerieflowImport(source: string): Show[] {
+  const trimmed = source.trim();
+  let jsonSource = trimmed;
+  const assignmentMatch = trimmed.match(/(?:window\.)?SERIEFLOW_BOOTSTRAP\s*=\s*([\s\S]*?);?\s*$/);
+  if (assignmentMatch?.[1]) jsonSource = assignmentMatch[1];
+
+  const payload = JSON.parse(jsonSource) as { shows?: unknown };
+  if (!Array.isArray(payload.shows)) {
+    throw new Error("Le fichier importé ne contient pas de bibliothèque Serieflow valide.");
+  }
+
+  const importedShows = payload.shows.filter(isValidShow);
+  if (!importedShows.length) {
+    throw new Error("Aucune série valide trouvée dans ce fichier.");
+  }
+  return dedupeShows(importedShows);
+}
+
+function isValidShow(value: unknown): value is Show {
+  if (!value || typeof value !== "object") return false;
+  const show = value as Partial<Show>;
+  return typeof show.id === "string" && typeof show.title === "string" && Array.isArray(show.seasons);
 }
 
 async function hydrateTmdbShow(result: TmdbSearchResult): Promise<Show> {
@@ -1114,23 +1436,6 @@ async function tmdbRequest<T>(path: string, params: Record<string, string | numb
     throw new Error(message);
   }
   return payload as T;
-}
-
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = window.localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJson<T>(key: string, value: T) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Local persistence is a comfort layer; Supabase remains the durable target.
-  }
 }
 
 function normalize(value: string): string {
