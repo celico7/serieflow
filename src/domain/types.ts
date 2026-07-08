@@ -11,14 +11,19 @@ export interface WatchProvider {
 
 export interface Episode {
   id: string;
+  tvdbId?: number | null;
+  tmdbId?: number | null;
   season: number;
   number: number;
   title: string;
   summary?: string;
   airDate?: string;
   runtime?: number;
+  stillUrl?: string;
   watched: boolean;
   watchedAt?: string;
+  rating?: number | null;
+  comment?: string;
   special?: boolean;
 }
 

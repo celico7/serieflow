@@ -1,6 +1,7 @@
 import {
   CalendarDays,
   Check,
+  ChevronDown,
   Clock3,
   Compass,
   FileUp,
@@ -8,6 +9,7 @@ import {
   Library,
   ListFilter,
   Loader2,
+  MessageSquare,
   PlayCircle,
   Plus,
   Search,
@@ -371,12 +373,13 @@ export function App() {
     setSyncMessage(`${nextShows.length.toLocaleString("fr-FR")} séries importées`);
   }
 
-  async function importLibraryFile(file: File) {
+  async function importLibraryFiles(files: File[]) {
+    if (!files.length) return;
     setImporting(true);
     setSyncState("saving");
-    setSyncMessage("Lecture du fichier");
+    setSyncMessage(files.length > 1 ? "Lecture des fichiers" : "Lecture du fichier");
     try {
-      const parsedShows = parseSerieflowImport(await file.text());
+      const parsedShows = await parseImportFiles(files);
       const mergedShows = dedupeShows([...parsedShows, ...shows.filter((show) => !parsedShows.some((parsedShow) => parsedShow.id === show.id))]);
       setShows(mergedShows);
       await persistShows(parsedShows);
@@ -414,6 +417,17 @@ export function App() {
       seasons: show.seasons.map((season) => ({
         ...season,
         episodes: season.episodes.map((episode) => (episode.id === episodeId ? { ...episode, watched, watchedAt } : episode)),
+      })),
+    }));
+  }
+
+  function updateEpisodeComment(showId: string, episodeId: string, comment: string) {
+    pendingModalScrollTop.current = document.querySelector<HTMLElement>(".show-modal")?.scrollTop || 0;
+    updateAndPersistShow(showId, (show) => ({
+      ...show,
+      seasons: show.seasons.map((season) => ({
+        ...season,
+        episodes: season.episodes.map((episode) => (episode.id === episodeId ? { ...episode, comment } : episode)),
       })),
     }));
   }
@@ -553,7 +567,7 @@ export function App() {
           <ProfileView
             dormantCount={dormantShows.length}
             importing={importing}
-            onImportFile={importLibraryFile}
+            onImportFiles={importLibraryFiles}
             onSignOut={signOut}
             syncMessage={syncMessage}
             syncState={syncState}
@@ -568,6 +582,7 @@ export function App() {
           key={selectedShow.id}
           detailTab={detailTab}
           onClose={() => setSelectedShowId(null)}
+          onEpisodeComment={updateEpisodeComment}
           onManualStatus={updateManualStatus}
           onSetTab={setDetailTab}
           onToggleEpisode={toggleEpisode}
@@ -802,7 +817,7 @@ function EmptyImportGuide(props: { onGoProfile: () => void }) {
         <FileUp size={24} />
         <div>
           <h3>Importe ton export TV Time</h3>
-          <p>Le compte est prêt, il manque juste ta bibliothèque. L'import se fait dans Profil avec ton fichier privé `serieflow-data.js`.</p>
+          <p>Le compte est prêt, il manque juste ta bibliothèque. L'import se fait dans Profil avec `serieflow-data.js` ou les fichiers Liberator bruts.</p>
         </div>
       </div>
       <ImportSteps compact />
@@ -891,18 +906,27 @@ function HistoryView(props: { history: HistoryEpisode[]; onOpen: (showId: string
 function ListsView(props: { groups: ListGroup[]; onOpen: (showId: string) => void }) {
   return (
     <section className="view-stack">
-      {props.groups.map((group) => (
-        <section className="panel" key={group.name}>
-          <SectionHeader kicker="Liste" title={group.name} note={`${group.shows.length.toLocaleString("fr-FR")} séries`} />
-          <div className="poster-strip is-wide">
-            {group.shows.map((show) => (
-              <button className="mini-poster" key={show.id} onClick={() => props.onOpen(show.id)} title={show.title}>
-                <PosterImage src={show.posterUrl} title={show.title} />
-                <span>{show.title}</span>
-              </button>
-            ))}
+      {props.groups.map((group, index) => (
+        <details className="panel list-panel" key={group.name} open={index < 3}>
+          <summary className="list-summary">
+            <div>
+              <p>Liste</p>
+              <h2>{group.name}</h2>
+            </div>
+            <span>{group.shows.length.toLocaleString("fr-FR")} séries</span>
+            <ChevronDown size={18} />
+          </summary>
+          <div className="list-body">
+            <div className="poster-strip is-wide">
+              {group.shows.map((show) => (
+                <button className="mini-poster" key={show.id} onClick={() => props.onOpen(show.id)} title={show.title}>
+                  <PosterImage src={show.posterUrl} title={show.title} />
+                  <span>{show.title}</span>
+                </button>
+              ))}
+            </div>
           </div>
-        </section>
+        </details>
       ))}
     </section>
   );
@@ -912,7 +936,7 @@ function ProfileView(props: {
   totals: Totals;
   dormantCount: number;
   importing: boolean;
-  onImportFile: (file: File) => void;
+  onImportFiles: (files: File[]) => void;
   onSignOut: () => void;
   syncMessage: string;
   syncState: SyncState;
@@ -940,8 +964,8 @@ function ProfileView(props: {
         <section className="panel">
           <SectionHeader kicker="Import" title="Données privées" note="À faire une seule fois depuis ton export" />
           <p className="import-intro">
-            Pour récupérer TV Time, exporte tes données avec TV Time Liberator puis importe ici le fichier `serieflow-data.js`. Après ça, Supabase synchronise le
-            suivi entre téléphone, PC et web.
+            Importe le fichier préparé `serieflow-data.js`, ou sélectionne les fichiers bruts TV Time Liberator. Pour récupérer les saisons et épisodes, il faut
+            inclure `shows.json`; `shows.csv` seul ne suffit pas.
           </p>
           <ImportSteps />
           <div className="status-list">
@@ -950,14 +974,15 @@ function ProfileView(props: {
             <StatusLine label="Progression" value={`${props.totals.progress}%`} />
           </div>
           <label className={props.importing ? "file-action is-busy" : "file-action"}>
-            {props.importing ? "Import en cours" : "Importer serieflow-data.js"}
+            {props.importing ? "Import en cours" : "Importer un export"}
             <input
-              accept=".js,.json,application/json,text/javascript"
+              accept=".js,.json,.csv,application/json,text/javascript,text/csv"
               disabled={props.importing}
+              multiple
               type="file"
               onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                if (file) props.onImportFile(file);
+                const files = Array.from(event.currentTarget.files || []);
+                if (files.length) props.onImportFiles(files);
                 event.currentTarget.value = "";
               }}
             />
@@ -982,7 +1007,7 @@ function ImportSteps(props: { compact?: boolean }) {
         <FileUp size={18} />
         <span>
           <strong>2. Va dans Profil</strong>
-          <small>Choisis le fichier `serieflow-data.js` généré depuis ton export TV Time.</small>
+          <small>Choisis `serieflow-data.js`, ou sélectionne les fichiers Liberator avec `shows.json`.</small>
         </span>
       </li>
       <li>
@@ -999,6 +1024,7 @@ function ImportSteps(props: { compact?: boolean }) {
 function ShowModal(props: {
   detailTab: DetailTab;
   onClose: () => void;
+  onEpisodeComment: (showId: string, episodeId: string, comment: string) => void;
   onManualStatus: (showId: string, status: ManualStatus) => void;
   onSetTab: (tab: DetailTab) => void;
   onToggleEpisode: (showId: string, episodeId: string, watched: boolean) => void;
@@ -1127,16 +1153,12 @@ function ShowModal(props: {
                       </summary>
                       <div className="episode-list">
                         {season.episodes.map((episode) => (
-                          <label className="episode-row" key={episode.id}>
-                            <input
-                              type="checkbox"
-                              checked={episode.watched}
-                              onChange={(event) => props.onToggleEpisode(props.show.id, episode.id, event.currentTarget.checked)}
-                            />
-                            <span>{episodeCode(episode)}</span>
-                            <strong>{episode.title}</strong>
-                            <time>{episode.airDate ? formatDate(episode.airDate) : "Sans date"}</time>
-                          </label>
+                          <EpisodeDetailRow
+                            episode={episode}
+                            key={episode.id}
+                            onComment={(comment) => props.onEpisodeComment(props.show.id, episode.id, comment)}
+                            onToggle={(watched) => props.onToggleEpisode(props.show.id, episode.id, watched)}
+                          />
                         ))}
                       </div>
                     </details>
@@ -1147,6 +1169,65 @@ function ShowModal(props: {
         </div>
       </section>
     </div>
+  );
+}
+
+function EpisodeDetailRow(props: { episode: Episode; onComment: (comment: string) => void; onToggle: (watched: boolean) => void }) {
+  const [comment, setComment] = useState(props.episode.comment || "");
+
+  useEffect(() => {
+    setComment(props.episode.comment || "");
+  }, [props.episode.comment, props.episode.id]);
+
+  function saveComment() {
+    if (comment === (props.episode.comment || "")) return;
+    props.onComment(comment);
+  }
+
+  return (
+    <details className="episode-detail">
+      <summary>
+        <input
+          aria-label={`Marquer ${episodeCode(props.episode)} comme vu`}
+          checked={props.episode.watched}
+          onChange={(event) => props.onToggle(event.currentTarget.checked)}
+          onClick={(event) => event.stopPropagation()}
+          type="checkbox"
+        />
+        <span className="episode-code">{episodeCode(props.episode)}</span>
+        <div className="episode-title-cell">
+          <strong>{props.episode.title}</strong>
+          {props.episode.comment ? (
+            <small>
+              <MessageSquare size={13} />
+              Note
+            </small>
+          ) : null}
+        </div>
+        <time>{props.episode.airDate ? formatDate(props.episode.airDate) : "Sans date"}</time>
+        <ChevronDown className="episode-chevron" size={18} />
+      </summary>
+      <div className={props.episode.stillUrl ? "episode-detail-body" : "episode-detail-body is-text-only"}>
+        {props.episode.stillUrl ? <img className="episode-still" src={props.episode.stillUrl} alt="" loading="lazy" /> : null}
+        <div className="episode-detail-copy">
+          <p>{props.episode.summary || "Résumé indisponible pour cet épisode."}</p>
+          <div className="episode-meta-row">
+            <span>{props.episode.airDate ? formatDate(props.episode.airDate) : "Date inconnue"}</span>
+            <span>{props.episode.runtime ? `${props.episode.runtime} min` : "Durée inconnue"}</span>
+            {props.episode.rating != null ? <span>Note TV Time {props.episode.rating}</span> : null}
+          </div>
+          <label className="episode-comment">
+            <span>Commentaire personnel</span>
+            <textarea
+              onBlur={saveComment}
+              onChange={(event) => setComment(event.currentTarget.value)}
+              placeholder="Ajouter une note sur cet épisode"
+              value={comment}
+            />
+          </label>
+        </div>
+      </div>
+    </details>
   );
 }
 
@@ -1370,6 +1451,37 @@ function dedupeShows(shows: Show[]): Show[] {
   });
 }
 
+interface ImportPayload {
+  name: string;
+  text: string;
+}
+
+async function parseImportFiles(files: File[]): Promise<Show[]> {
+  const payloads = await Promise.all(files.map(async (file) => ({ name: file.name.toLowerCase(), text: await file.text() })));
+
+  for (const payload of payloads) {
+    const preparedShows = tryParseSerieflowImport(payload.text);
+    if (preparedShows.length) return preparedShows;
+  }
+
+  const showsPayload = payloads.find((payload) => payload.name === "shows.json");
+  if (showsPayload) return parseLiberatorJsonImport(payloads, showsPayload);
+
+  if (payloads.some((payload) => payload.name === "shows.csv")) {
+    throw new Error("J'ai bien trouvé shows.csv, mais il faut shows.json pour récupérer les saisons et épisodes. Sélectionne tout l'export Liberator si tu l'as.");
+  }
+
+  throw new Error("Aucun fichier compatible trouvé. Importe serieflow-data.js ou sélectionne les fichiers Liberator avec shows.json.");
+}
+
+function tryParseSerieflowImport(source: string): Show[] {
+  try {
+    return parseSerieflowImport(source);
+  } catch {
+    return [];
+  }
+}
+
 function parseSerieflowImport(source: string): Show[] {
   const trimmed = source.trim();
   let jsonSource = trimmed;
@@ -1386,6 +1498,121 @@ function parseSerieflowImport(source: string): Show[] {
     throw new Error("Aucune série valide trouvée dans ce fichier.");
   }
   return dedupeShows(importedShows);
+}
+
+function parseLiberatorJsonImport(payloads: ImportPayload[], showsPayload: ImportPayload): Show[] {
+  const showsExport = JSON.parse(showsPayload.text) as unknown;
+  if (!Array.isArray(showsExport)) {
+    throw new Error("shows.json n'a pas le format attendu.");
+  }
+
+  const favoritesPayload = payloads.find((payload) => payload.name === "favorites.json");
+  const listsPayload = payloads.find((payload) => payload.name === "lists.json");
+  const favoritesExport = favoritesPayload ? safeJsonParse<{ shows?: unknown[] }>(favoritesPayload.text) : { shows: [] };
+  const listsExport = listsPayload ? safeJsonParse<unknown[]>(listsPayload.text) : [];
+  const favorites = new Set((favoritesExport.shows || []).map(liberatorContentKey));
+  const listMembership = mapLiberatorLists(Array.isArray(listsExport) ? listsExport : []);
+
+  const importedShows = showsExport.map((show, index) => normalizeLiberatorShow(show, favorites, listMembership, index)).filter(isValidShow);
+  if (!importedShows.length) {
+    throw new Error("Aucune série valide trouvée dans shows.json.");
+  }
+  return dedupeShows(importedShows);
+}
+
+function normalizeLiberatorShow(value: unknown, favorites: Set<string>, listMembership: Map<string, string[]>, index: number): Show {
+  const show = value as Record<string, any>;
+  const title = String(show?.title || show?.name || `Série ${index + 1}`);
+  const tvdbId = numberOrNull(show?.id?.tvdb);
+  const key = liberatorContentKey(show);
+
+  return {
+    id: `show-${slugify(title)}-${tvdbId || index}`,
+    title,
+    status: mapLiberatorStatus(show?.status),
+    sourceStatus: typeof show?.status === "string" ? show.status : "",
+    manualStatus: "",
+    favorite: favorites.has(key),
+    summary: "",
+    cast: [],
+    genres: [],
+    watchProviders: [],
+    watchProviderLink: "",
+    listNames: listMembership.get(key) || [],
+    seasons: Array.isArray(show?.seasons)
+      ? show.seasons.map((season: Record<string, any>) => {
+          const seasonNumber = Number(season?.number) || 0;
+          return {
+            number: seasonNumber,
+            title: seasonNumber === 0 ? "Spéciaux" : `Saison ${seasonNumber}`,
+            episodes: Array.isArray(season?.episodes)
+              ? season.episodes.map((episode: Record<string, any>) => {
+                  const episodeNumber = Number(episode?.number) || 0;
+                  const watched = Boolean(episode?.is_watched || episode?.watched);
+                  return {
+                    id: `s${seasonNumber}-e${episodeNumber}`,
+                    tvdbId: numberOrNull(episode?.id?.tvdb),
+                    season: seasonNumber,
+                    number: episodeNumber,
+                    special: Boolean(episode?.special),
+                    title: episode?.special ? `Spécial ${episodeNumber}` : `Épisode ${episodeNumber}`,
+                    summary: "",
+                    airDate: "",
+                    runtime: 45,
+                    watched,
+                    watchedAt: watched ? String(episode?.watched_at || episode?.watchedAt || "") : "",
+                    rating: episode?.rating ?? null,
+                    comment: "",
+                  };
+                })
+              : [],
+          };
+        })
+      : [],
+  };
+}
+
+function mapLiberatorLists(lists: unknown[]): Map<string, string[]> {
+  const membership = new Map<string, string[]>();
+  lists.forEach((value) => {
+    const list = value as Record<string, any>;
+    if (!Array.isArray(list?.shows) || !list?.name) return;
+    list.shows.forEach((show: unknown) => {
+      const key = liberatorContentKey(show);
+      const names = membership.get(key) || [];
+      names.push(String(list.name));
+      membership.set(key, names);
+    });
+  });
+  return membership;
+}
+
+function liberatorContentKey(value: unknown): string {
+  const item = value as Record<string, any>;
+  const tvdb = numberOrNull(item?.id?.tvdb || item?.tvdbId || item?.tvdb_id);
+  if (tvdb) return `tvdb:${tvdb}`;
+  const imdb = item?.id?.imdb || item?.imdbId || item?.imdb_id;
+  if (imdb && imdb !== "-1") return `imdb:${imdb}`;
+  return `title:${slugify(String(item?.title || item?.name || ""))}`;
+}
+
+function mapLiberatorStatus(status: unknown): Show["status"] {
+  const labels: Record<string, Show["status"]> = {
+    up_to_date: "À jour",
+    stopped: "En pause",
+    continuing: "En cours",
+    not_started_yet: "À voir",
+    watch_later: "À voir",
+  };
+  return typeof status === "string" ? labels[status] || "En cours" : "En cours";
+}
+
+function safeJsonParse<T>(source: string): T {
+  try {
+    return JSON.parse(source) as T;
+  } catch {
+    return {} as T;
+  }
 }
 
 function isValidShow(value: unknown): value is Show {
@@ -1507,6 +1734,17 @@ function normalize(value: string): string {
     .replace(/\p{Diacritic}/gu, "")
     .toLowerCase()
     .trim();
+}
+
+function slugify(value: string): string {
+  return normalize(value)
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)/g, "");
+}
+
+function numberOrNull(value: unknown): number | null {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : null;
 }
 
 function tmdbImage(path?: string, size = "w500"): string | undefined {

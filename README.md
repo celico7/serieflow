@@ -59,8 +59,12 @@ Le fichier `serieflow-data.js` ne doit pas être dans `public/`.
 Après connexion dans l'app :
 
 1. Ouvrir `Profil`.
-2. Cliquer `Importer serieflow-data.js`.
-3. Choisir le fichier privé généré depuis l'ancien export.
+2. Cliquer `Importer un export`.
+3. Choisir `serieflow-data.js`, ou sélectionner les fichiers bruts TV Time Liberator avec `shows.json`.
+
+`serieflow-data.js` est l'import recommandé parce qu'il contient les affiches, résumés et données TMDB déjà enrichies.
+Si tu importes directement les fichiers Liberator, `shows.json` est obligatoire pour récupérer les saisons et épisodes.
+`shows.csv` seul ne contient pas assez d'informations pour reconstruire correctement le suivi.
 
 Chaque série est sauvegardée dans `public.user_library_shows` avec RLS : un utilisateur ne lit que ses propres lignes.
 
