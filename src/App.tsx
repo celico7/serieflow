@@ -3,6 +3,7 @@ import {
   Check,
   Clock3,
   Compass,
+  FileUp,
   History,
   Library,
   ListFilter,
@@ -10,6 +11,8 @@ import {
   PlayCircle,
   Plus,
   Search,
+  ShieldCheck,
+  Smartphone,
   Star,
   Tv2,
   UserRound,
@@ -526,7 +529,9 @@ export function App() {
             discoverResults={discoverResults}
             discoverState={discoverState}
             featuredShow={continueShows[0] || shows.find((show) => show.favorite) || shows[0]}
+            libraryCount={shows.length}
             onAddTmdb={addTmdbResult}
+            onGoProfile={() => setActiveView("profile")}
             onOpen={openShow}
             onValidateNext={validateNextEpisode}
             upcomingEpisodes={upcomingEpisodes}
@@ -662,7 +667,9 @@ function HomeView(props: {
   discoverResults: TmdbSearchResult[];
   discoverState: DiscoverState;
   featuredShow?: Show;
+  libraryCount: number;
   onAddTmdb: (result: TmdbSearchResult) => void;
+  onGoProfile: () => void;
   onOpen: (showId: string) => void;
   onValidateNext: (show: Show) => void;
   upcomingEpisodes: CalendarEpisode[];
@@ -703,6 +710,7 @@ function HomeView(props: {
       <OverviewHero
         dormantCount={props.dormantShows.length}
         featuredShow={props.featuredShow}
+        onGoProfile={props.onGoProfile}
         onOpen={props.onOpen}
         onValidateNext={props.onValidateNext}
         resumeCount={props.continueShows.length}
@@ -717,8 +725,10 @@ function HomeView(props: {
               <ResumeRow key={show.id} show={show} onOpen={props.onOpen} onValidateNext={props.onValidateNext} />
             ))}
           </div>
+        ) : props.libraryCount === 0 ? (
+          <EmptyImportGuide onGoProfile={props.onGoProfile} />
         ) : (
-          <StateLine icon={<Library size={18} />} text="Bibliothèque vide pour ce compte. Va dans Profil pour importer ton export privé." />
+          <StateLine icon={<Library size={18} />} text="Rien à reprendre pour l'instant." />
         )}
       </section>
 
@@ -746,6 +756,7 @@ function HomeView(props: {
 function OverviewHero(props: {
   dormantCount: number;
   featuredShow?: Show;
+  onGoProfile: () => void;
   onOpen: (showId: string) => void;
   onValidateNext: (show: Show) => void;
   resumeCount: number;
@@ -776,11 +787,30 @@ function OverviewHero(props: {
         >
           <Check size={22} />
         </button>
-        <button className="dark-action" disabled={!props.featuredShow} onClick={() => props.featuredShow && props.onOpen(props.featuredShow.id)}>
-          Détails
+        <button className="dark-action" onClick={() => (props.featuredShow ? props.onOpen(props.featuredShow.id) : props.onGoProfile())}>
+          {props.featuredShow ? "Détails" : "Importer"}
         </button>
       </div>
     </section>
+  );
+}
+
+function EmptyImportGuide(props: { onGoProfile: () => void }) {
+  return (
+    <div className="empty-import">
+      <div className="empty-import-copy">
+        <FileUp size={24} />
+        <div>
+          <h3>Importe ton export TV Time</h3>
+          <p>Le compte est prêt, il manque juste ta bibliothèque. L'import se fait dans Profil avec ton fichier privé `serieflow-data.js`.</p>
+        </div>
+      </div>
+      <ImportSteps compact />
+      <button className="primary-action" type="button" onClick={props.onGoProfile}>
+        <UserRound size={16} />
+        <span>Aller au profil</span>
+      </button>
+    </div>
   );
 }
 
@@ -909,6 +939,11 @@ function ProfileView(props: {
         </section>
         <section className="panel">
           <SectionHeader kicker="Import" title="Données privées" note="À faire une seule fois depuis ton export" />
+          <p className="import-intro">
+            Pour récupérer TV Time, exporte tes données avec TV Time Liberator puis importe ici le fichier `serieflow-data.js`. Après ça, Supabase synchronise le
+            suivi entre téléphone, PC et web.
+          </p>
+          <ImportSteps />
           <div className="status-list">
             <StatusLine label="Séries dormantes" value={props.dormantCount.toLocaleString("fr-FR")} />
             <StatusLine label="Épisodes annoncés" value={props.totals.futureEpisodes.toLocaleString("fr-FR")} />
@@ -930,6 +965,34 @@ function ProfileView(props: {
         </section>
       </div>
     </section>
+  );
+}
+
+function ImportSteps(props: { compact?: boolean }) {
+  return (
+    <ol className={props.compact ? "import-steps is-compact" : "import-steps"}>
+      <li>
+        <ShieldCheck size={18} />
+        <span>
+          <strong>1. Connecte-toi</strong>
+          <small>Chaque compte garde sa bibliothèque privée.</small>
+        </span>
+      </li>
+      <li>
+        <FileUp size={18} />
+        <span>
+          <strong>2. Va dans Profil</strong>
+          <small>Choisis le fichier `serieflow-data.js` généré depuis ton export TV Time.</small>
+        </span>
+      </li>
+      <li>
+        <Smartphone size={18} />
+        <span>
+          <strong>3. Retrouve tout partout</strong>
+          <small>Les épisodes cochés restent synchronisés sur mobile et ordinateur.</small>
+        </span>
+      </li>
+    </ol>
   );
 }
 
